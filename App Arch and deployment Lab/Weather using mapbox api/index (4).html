@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>City Weather Map</title>
+<link href="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.css" rel="stylesheet">
+<script src="https://api.mapbox.com/mapbox-gl-js/v3.9.0/mapbox-gl.js"></script>
+<style>
+  :root {
+    --ink: #14263a;
+    --muted: #5d7188;
+    --panel: #f6f9fc;
+    --line: #d7e1eb;
+    --accent: #0b6fd6;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  #app { display: grid; grid-template-columns: 340px 1fr; height: 100%; }
+  aside { background: var(--panel); border-right: 1px solid var(--line); padding: 20px; overflow-y: auto; }
+  #map { height: 100%; width: 100%; }
+  h1 { font-size: 18px; margin: 0 0 14px; }
+  form { display: flex; gap: 8px; }
+  input { flex: 1; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+  button { font: inherit; cursor: pointer; }
+  form button { padding: 10px 14px; border: 0; border-radius: 8px; background: var(--accent); color: #fff; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 18px; }
+  .chips button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; background: #fff; color: var(--ink); font-size: 13px; }
+  .chips button:hover { border-color: var(--accent); }
+  .now { display: flex; align-items: center; gap: 12px; }
+  .now .icon { font-size: 52px; line-height: 1; }
+  .now .temp { font-size: 44px; font-weight: 600; line-height: 1; }
+  .place { margin: 0 0 2px; font-size: 20px; font-weight: 600; }
+  .cond { margin: 0; color: var(--muted); }
+  dl { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 18px 0; }
+  dl div { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  dt { font-size: 12px; color: var(--muted); }
+  dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; }
+  .days { list-style: none; margin: 0; padding: 0; }
+  .days li { display: grid; grid-template-columns: 56px 28px 1fr auto; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+  .days .rain { color: var(--muted); font-size: 12px; }
+  .msg { color: var(--muted); font-size: 14px; }
+  .err { color: #b3261e; }
+  .pin { width: 44px; height: 44px; border-radius: 50%; background: #fff; border: 2px solid var(--accent); display: grid; place-items: center; font-size: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.25); }
+  @media (max-width: 720px) {
+    #app { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+    aside { border-right: 0; border-bottom: 1px solid var(--line); max-height: 48vh; }
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <aside>
+    <h1>City weather map</h1>
+    <form id="search">
+      <input id="q" type="text" placeholder="Search a city" aria-label="City name" autocomplete="off" required>
+      <button type="submit">Search</button>
+    </form>
+    <div class="chips" id="chips"></div>
+    <div id="out"><p class="msg">Search for a city or click anywhere on the map.</p></div>
+  </aside>
+  <div id="map"></div>
+</div>
+
+<script>
+  
+  mapboxgl.accessToken = 'ACCESS TOKEN GOES HERE <-';
+
+  const PRESETS = [
+    { name: 'Delhi', lng: 77.209, lat: 28.614 },
+    { name: 'Mumbai', lng: 72.878, lat: 19.076 },
+    { name: 'Chennai', lng: 80.271, lat: 13.083 },
+    { name: 'London', lng: -0.128, lat: 51.507 },
+    { name: 'New York', lng: -74.006, lat: 40.713 },
+    { name: 'Tokyo', lng: 139.692, lat: 35.69 }
+  ];
+
+  // Open-Meteo WMO weather codes -> label + emoji
+  const WMO = {
+    0: ['Clear sky', '☀️'], 1: ['Mostly clear', '🌤️'], 2: ['Partly cloudy', '⛅'], 3: ['Overcast', '☁️'],
+    45: ['Fog', '🌫️'], 48: ['Rime fog', '🌫️'],
+    51: ['Light drizzle', '🌦️'], 53: ['Drizzle', '🌦️'], 55: ['Heavy drizzle', '🌧️'],
+    61: ['Light rain', '🌦️'], 63: ['Rain', '🌧️'], 65: ['Heavy rain', '🌧️'],
+    71: ['Light snow', '🌨️'], 73: ['Snow', '🌨️'], 75: ['Heavy snow', '❄️'],
+    80: ['Rain showers', '🌦️'], 81: ['Rain showers', '🌧️'], 82: ['Violent showers', '⛈️'],
+    95: ['Thunderstorm', '⛈️'], 96: ['Thunderstorm, hail', '⛈️'], 99: ['Severe thunderstorm', '⛈️']
+  };
+  const wmo = c => WMO[c] || ['Unknown', '🌡️'];
+
+  const out = document.getElementById('out');
+  const map = new mapboxgl.Map({
+    container: 'map',
+    style: 'mapbox://styles/mapbox/outdoors-v12',
+    center: [78.9, 22.5],
+    zoom: 3.5
+  });
+  map.addControl(new mapboxgl.NavigationControl(), 'top-right');
+
+  let marker = null;
+  function setMarker(lng, lat, emoji) {
+    const el = document.createElement('div');
+    el.className = 'pin';
+    el.textContent = emoji;
+    if (marker) marker.remove();
+    marker = new mapboxgl.Marker({ element: el }).setLngLat([lng, lat]).addTo(map);
+  }
+
+  async function getWeather(lat, lng) {
+    const url = 'https://api.open-meteo.com/v1/forecast'
+      + `?latitude=${lat}&longitude=${lng}`
+      + '&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code'
+      + '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max'
+      + '&timezone=auto&forecast_days=5';
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Weather service returned ' + res.status);
+    return res.json();
+  }
+
+  async function reverseName(lng, lat) {
+    try {
+      const url = `https://api.mapbox.com/search/geocode/v6/reverse?longitude=${lng}&latitude=${lat}&types=place,locality,region&access_token=${mapboxgl.accessToken}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      return data.features?.[0]?.properties?.full_address || data.features?.[0]?.properties?.name || 'Selected point';
+    } catch { return 'Selected point'; }
+  }
+
+  async function show(lng, lat, label) {
+    out.innerHTML = '<p class="msg">Loading weather…</p>';
+    map.flyTo({ center: [lng, lat], zoom: 8.5, essential: true });
+    try {
+      const [w, name] = await Promise.all([getWeather(lat, lng), label ? label : reverseName(lng, lat)]);
+      const [cond, icon] = wmo(w.current.weather_code);
+      setMarker(lng, lat, icon);
+      const days = w.daily.time.map((d, i) => {
+        const [c, e] = wmo(w.daily.weather_code[i]);
+        const day = i === 0 ? 'Today' : new Date(d + 'T00:00').toLocaleDateString(undefined, { weekday: 'short' });
+        return `<li><span>${day}</span><span title="${c}">${e}</span>
+          <span class="rain">${w.daily.precipitation_probability_max[i] ?? 0}% rain</span>
+          <span>${Math.round(w.daily.temperature_2m_max[i])}° / ${Math.round(w.daily.temperature_2m_min[i])}°</span></li>`;
+      }).join('');
+      const u = w.current_units;
+      out.innerHTML = `
+        <p class="place">${name}</p>
+        <div class="now">
+          <span class="icon">${icon}</span>
+          <div><div class="temp">${Math.round(w.current.temperature_2m)}${u.temperature_2m}</div>
+          <p class="cond">${cond}</p></div>
+        </div>
+        <dl>
+          <div><dt>Feels like</dt><dd>${Math.round(w.current.apparent_temperature)}${u.apparent_temperature}</dd></div>
+          <div><dt>Humidity</dt><dd>${w.current.relative_humidity_2m}${u.relative_humidity_2m}</dd></div>
+          <div><dt>Wind</dt><dd>${Math.round(w.current.wind_speed_10m)} ${u.wind_speed_10m}</dd></div>
+          <div><dt>Coordinates</dt><dd>${lat.toFixed(2)}, ${lng.toFixed(2)}</dd></div>
+        </dl>
+        <ul class="days">${days}</ul>`;
+    } catch (err) {
+      out.innerHTML = `<p class="msg err">Couldn't load weather: ${err.message}. Check your connection and try again.</p>`;
+    }
+  }
+
+  async function searchCity(q) {
+    out.innerHTML = '<p class="msg">Searching…</p>';
+    try {
+      const url = `https://api.mapbox.com/search/geocode/v6/forward?q=${encodeURIComponent(q)}&types=place&limit=1&access_token=${mapboxgl.accessToken}`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('Geocoding returned ' + res.status + ' (is your Mapbox token set?)');
+      const data = await res.json();
+      const f = data.features?.[0];
+      if (!f) { out.innerHTML = `<p class="msg err">No city found for "${q}". Try a different spelling.</p>`; return; }
+      const [lng, lat] = f.geometry.coordinates;
+      show(lng, lat, f.properties.full_address || f.properties.name);
+    } catch (err) {
+      out.innerHTML = `<p class="msg err">${err.message}</p>`;
+    }
+  }
+
+  // UI wiring
+  document.getElementById('search').addEventListener('submit', e => {
+    e.preventDefault();
+    const q = document.getElementById('q').value.trim();
+    if (q) searchCity(q);
+  });
+
+  const chips = document.getElementById('chips');
+  PRESETS.forEach(c => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = c.name;
+    b.addEventListener('click', () => show(c.lng, c.lat, c.name));
+    chips.appendChild(b);
+  });
+
+  map.on('click', e => show(e.lngLat.lng, e.lngLat.lat));
+</script>
+</body>
+</html>
